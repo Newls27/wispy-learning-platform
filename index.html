@@ -43,6 +43,12 @@
             <span>Interactive Problem Solver</span>
             <small>Practice solving repeated-interest problems step by step</small>
         </button>
+        <!-- NEW: WISPY AI REVIEWER BUTTON -->
+<button class="choice-button" id="aiReviewerButton">
+    <span class="choice-icon">📄</span>
+    <span>WGR — WISPY Generating Reviewer</span>
+    <small>Upload your notes and generate a personalized reviewer</small>
+</button>
 
         <button class="choice-button" id="flashcardButton">
             <span class="choice-icon">📚</span>
@@ -225,6 +231,42 @@
         <button class="back-button" id="resultsBackButton">← Learning Modes</button>
     </div>
 
+
+    <!-- WISPY AI REVIEWER SCREEN -->
+<div id="aiReviewerScreen" style="display: none; width: 100%; max-width: none; margin: 0; padding: 0; background: transparent; border-radius: 0; box-shadow: none; color: #292929;">
+    <h1 id="wgrTitle">WGR</h1>
+<p class="wgr-subtitle">WISPY Generating Reviewer</p>
+
+    <div class="reviewer-upload-box">
+        <input
+    type="file"
+    id="reviewerFile"
+    accept=".pdf,.txt,.png,.jpg,.jpeg,.webp,.docx,.pptx,.xlsx"
+>
+        <p id="reviewerFileName">No file selected yet.</p>
+    </div>
+
+    <button id="generateReviewerButton" disabled>
+        GENERATE MY REVIEWER
+    </button>
+
+    <!-- WGR SECTION NAVIGATION -->
+<div id="reviewerTabs" style="display: none;">
+    <button class="reviewerTab active" data-section="summary">Summary</button>
+    <button class="reviewerTab" data-section="concepts">Key Concepts</button>
+    <button class="reviewerTab" data-section="formulas">Formula Guide</button>
+    <button class="reviewerTab" data-section="examples">Worked Examples</button>
+    <button class="reviewerTab" data-section="flashcards">Flashcards</button>
+    <button class="reviewerTab" data-section="quiz">Practice Quiz</button>
+    <button class="reviewerTab" data-section="answers">Answer Key</button>
+</div>
+    <button id="reviewerBackButton">
+        BACK TO LEARNING MODES
+    </button>
+
+    <div id="reviewerOutput" style="display: none;"></div>
+</div>
+
 </section>
 </main>
 
@@ -247,7 +289,9 @@ const backButton = document.getElementById("backButton");
 const flashcardScreen = document.getElementById("flashcardScreen");
 const lessonScreen = document.getElementById("lessonScreen");
 const problemSolverButton = document.getElementById("problemSolverButton");
+const aiReviewerButton = document.getElementById("aiReviewerButton");
 const problemSolverScreen = document.getElementById("problemSolverScreen");
+const aiReviewerScreen = document.getElementById("aiReviewerScreen");
 const problemSolverBackButton = document.getElementById("problemSolverBackButton");
 
 const flashcard = document.getElementById("flashcard");
@@ -659,6 +703,7 @@ const solverSteps = [
 let currentSolverStep = 0;
 
 problemSolverButton.addEventListener("click", startProblemSolver);
+
 problemSolverBackButton.addEventListener("click", returnToMenu);
 checkSolverAnswerButton.addEventListener("click", checkSolverAnswer);
 nextSolverStepButton.addEventListener("click", nextSolverStep);
@@ -1070,5 +1115,283 @@ periodCards.forEach(card => {
 });
 
 </script>
+
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+
+<script>
+// AI REVIEWER NAVIGATION - robust, self-contained version
+function openAIReviewerScreen() {
+    const idsToHide = ["welcomeScreen", "learningOptions", "lessonScreen", "flashcardScreen", "quizScreen", "resultsScreen", "problemSolverScreen"];
+    idsToHide.forEach(id => {
+        const element = document.getElementById(id);
+        if (element) element.style.display = "none";
+    });
+    const reviewerScreen = document.getElementById("aiReviewerScreen");
+    if (reviewerScreen) reviewerScreen.style.display = "block";
+}
+
+const reviewerMenuButton = document.getElementById("aiReviewerButton");
+if (reviewerMenuButton) reviewerMenuButton.onclick = openAIReviewerScreen;
+
+const reviewerFileInput = document.getElementById("reviewerFile");
+if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+}
+const reviewerFileName = document.getElementById("reviewerFileName");
+const generateReviewerButton = document.getElementById("generateReviewerButton");
+const reviewerOutput = document.getElementById("reviewerOutput");
+const reviewerBackButton = document.getElementById("reviewerBackButton");
+
+let reviewerExtractedText = "";
+const reviewerTabs = document.getElementById("reviewerTabs");
+
+function cleanReviewerMath(text) {
+    // Convert square-bracket equations into display math
+    text = text.replace(
+        /\[\s*([^\[\]]*\\(?:frac|cdot|times|div|sqrt|text)[^\[\]]*)\s*\]/g,
+        '\\\\[ $1 \\\\]'
+    );
+
+    // Convert parenthesized LaTeX fractions into inline math
+    text = text.replace(
+        /\((\\frac\{[^}]+\}\{[^}]+\}(?:[^()]*)?)\)/g,
+        '\\\\( $1 \\\\)'
+    );
+
+    // Convert simple parenthesized math variables and numbers
+    text = text.replace(
+        /\((P|r|t|I|[0-9]+(?:\.[0-9]+)?%?)\)/g,
+        '\\\\( $1 \\\\)'
+    );
+
+    return text;
+}
+
+async function generateAIReviewer(text) {
+    const response = await fetch("https://wispy-backend.onrender.com/api/review", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ text: text })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+        throw new Error(data.error || "AI reviewer generation failed.");
+    }
+
+    return data.reviewer;
+}
+
+async function extractPDFText(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+
+    let fullText = "";
+
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        const page = await pdf.getPage(pageNumber);
+        const textContent = await page.getTextContent();
+
+        const pageText = textContent.items
+            .map(item => item.str)
+            .join(" ");
+
+        fullText += `\n\n--- Page ${pageNumber} ---\n${pageText}`;
+    }
+
+    return fullText.trim();
+}
+
+if (reviewerFileInput && reviewerFileName && generateReviewerButton && reviewerOutput) {
+    reviewerFileInput.addEventListener("change", function () {
+        const file = reviewerFileInput.files[0];
+        reviewerOutput.style.display = "none";
+        if (reviewerTabs) {
+    reviewerTabs.style.display = "none";
+}
+        reviewerOutput.textContent = "";
+        if (!file) {
+            reviewerFileName.textContent = "No file selected yet.";
+            generateReviewerButton.disabled = true;
+            return;
+        }
+       const validExtension = /\.(pdf|txt|png|jpg|jpeg|webp|docx|pptx|xlsx)$/i.test(file.name);
+        const maxSize = 10 * 1024 * 1024;
+        if (!validExtension) {
+            reviewerFileName.textContent = "Unsupported file. Please upload PDF, TXT, PNG, JPG, WEBP, DOCX, PPTX, or XLSX files.";
+            reviewerFileInput.value = "";
+            generateReviewerButton.disabled = true;
+            return;
+        }
+        if (file.size > maxSize) {
+            reviewerFileName.textContent = "File is too large. Maximum size is 5 MB.";
+            reviewerFileInput.value = "";
+            generateReviewerButton.disabled = true;
+            return;
+        }
+       reviewerFileName.textContent = "File ready for review: " + file.name;
+        generateReviewerButton.disabled = false;
+    });
+    generateReviewerButton.addEventListener("click", async function () {
+    const file = reviewerFileInput.files[0];
+    if (!file) return;
+
+    reviewerOutput.style.display = "block";
+    reviewerOutput.textContent = "Reading your PDF...";
+
+    try {
+        const extractedText = await extractPDFText(file);
+reviewerExtractedText = extractedText;
+
+if (!extractedText) {
+    reviewerOutput.textContent = "No readable text found. This may be a scanned PDF.";
+    return;
+}
+
+let aiReviewerText = await generateAIReviewer(extractedText);
+
+
+// Fix common math formatting mistakes made by AI
+aiReviewerText = aiReviewerText
+    // Fix doubled parentheses around variables: ((t)) -> \(t\)
+    .replace(/\(\(([A-Za-z])\)\)/g, '\\($1\\)')
+
+    // Fix simple variables: (P), (r), (t), (I)
+    .replace(/\(([IPrt])\)/g, '\\($1\\)')
+
+    // Fix parenthesized percentages: (7.5%) -> \(7.5%\)
+    .replace(/\((\d+(?:\.\d+)?%)\)/g, '\\($1\\)')
+
+    // Wrap parenthesized expressions containing LaTeX commands
+    .replace(/\(([^()]*(?:\\frac|\\text|\\cdot|\\sqrt|\\times)[^()]*)\)/g, '\\($1\\)')
+
+    // Convert bracketed equations into display math
+    .replace(/\[\s*([^\[\]]*\\(?:cdot|frac|times|div|sqrt|text|approx|neq|leq|geq)[^\[\]]*)\s*\]/g, '\\[$1\\]');
+
+                const formattedHTML = marked.parse(aiReviewerText);
+reviewerOutput.innerHTML = DOMPurify.sanitize(formattedHTML);
+
+if (window.MathJax && window.MathJax.typesetPromise) {
+    await window.MathJax.typesetPromise([reviewerOutput]);
+}
+
+// WGR SECTION ORGANIZER
+const originalNodes = Array.from(reviewerOutput.childNodes);
+reviewerOutput.innerHTML = "";
+
+let currentSection = null;
+
+originalNodes.forEach(node => {
+    if (node.nodeType === 1 && node.matches("h2")) {
+        currentSection = document.createElement("section");
+        currentSection.className = "wgrSection";
+        reviewerOutput.appendChild(currentSection);
+    }
+
+    if (currentSection) {
+        currentSection.appendChild(node);
+    } else {
+        reviewerOutput.appendChild(node);
+    }
+});
+
+if (reviewerTabs) {
+    reviewerTabs.style.display = "flex";
+
+    reviewerTabs.querySelectorAll(".reviewerTab").forEach(tab => {
+        tab.classList.remove("active");
+    });
+
+    const summaryTab = reviewerTabs.querySelector('[data-section="summary"]');
+    if (summaryTab) {
+        summaryTab.classList.add("active");
+    }
+}
+
+reviewerOutput.querySelectorAll(".wgrSection").forEach(section => {
+    const heading = section.querySelector("h2");
+    if (!heading) return;
+
+    section.style.display = heading.textContent.toLowerCase().includes("summary")
+        ? "block"
+        : "none";
+});
+
+    } catch (error) {
+        console.error(error);
+        reviewerOutput.textContent = "Sorry, WISPY couldn't read this PDF.";
+    }
+});
+}
+if (reviewerBackButton) {
+    reviewerBackButton.addEventListener("click", function () {
+        const reviewerScreen = document.getElementById("aiReviewerScreen");
+        if (reviewerScreen) reviewerScreen.style.display = "none";
+        if (typeof returnToMenu === "function") returnToMenu();
+        else {
+            const menu = document.getElementById("learningOptions");
+            if (menu) menu.style.display = "flex";
+        }
+    });
+}
+// WGR TAB SWITCHING
+if (reviewerTabs && reviewerOutput) {
+    reviewerTabs.querySelectorAll(".reviewerTab").forEach(tab => {
+        tab.addEventListener("click", function () {
+            reviewerTabs.querySelectorAll(".reviewerTab").forEach(t => {
+                t.classList.remove("active");
+            });
+
+            this.classList.add("active");
+
+            const selectedTab = this.dataset.section;
+            console.log("Clicked tab:", selectedTab);
+
+            const sectionMap = {
+                summary: ["summary"],
+                concepts: ["key concepts", "concepts"],
+                formulas: ["formula guide", "formulas", "formula"],
+                examples: ["worked examples", "examples"],
+                flashcards: ["flashcards"],
+                quiz: ["practice quiz", "quiz"],
+                answers: ["answer key", "answers"]
+            };
+
+            reviewerOutput.querySelectorAll(".wgrSection").forEach(section => {
+               const heading = section.querySelector("h2");
+                if (!heading) return;
+
+                const title = heading.textContent.toLowerCase();
+
+                section.style.display = sectionMap[selectedTab].some(keyword =>
+                    title.includes(keyword)
+                ) ? "block" : "none";
+            });
+        });
+    });
+}
+</script>
+
+<script>
+window.MathJax = {
+    tex: {
+        inlineMath: [['\\(', '\\)']],
+        displayMath: [['\\[', '\\]']]
+    },
+    options: {
+        skipHtmlTags: ['script', 'style', 'textarea', 'pre', 'code']
+    }
+};
+</script>
+
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+
 </body>
 </html>
